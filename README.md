@@ -1,5 +1,7 @@
 # Antigravity Desktop Pet (`agy-pet`)
 
+**English** | [简体中文](README.zh-CN.md)
+
 > **Platform Support**: Primary support for **Windows 10 / 11** (native click-through overlay, borderless fullscreen keep-on-top, Win32 foreground focus & auto-dismiss). macOS / Linux are experimental.
 
 A minimalist, cool-toned customizable desktop companion plugin for **Antigravity**. It embeds directly inside Antigravity via an **MCP App** sidebar panel (`Pet`) and drives a lightweight transparent desktop overlay that reacts to every project lifecycle event with stacked Antigravity-styled status bubbles.
