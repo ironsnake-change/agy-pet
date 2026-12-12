@@ -1,0 +1,20 @@
+{
+  "name": "agy-pet-overlay",
+  "version": "1.0.0",
+  "description": "Antigravity Desktop Pet Overlay (Customizable pet + Antigravity-styled stacked project bubbles)",
+  "main": "main/index.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test ../tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "adm-zip": "^0.5.16",
+    "esbuild": "^0.28.2"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0"
+  }
+}

@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <title>Pet</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/settings.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-title">Pet</span>
+        <span class="brand-sub">v2.0</span>
+      </div>
+      <nav class="nav-tabs">
+        <button class="nav-btn active" data-tab="pets">宠物</button>
+        <button class="nav-btn" data-tab="appearance">尺寸与气泡</button>
+        <button class="nav-btn" data-tab="behavior">行为与隐私</button>
+      </nav>
+    </header>
+
+    <main class="content">
+      <div id="status-banner" class="status-banner"></div>
+
+      <section id="tab-pets" class="panel active">
+        <div class="section-head">
+          <h1>自定义宠物</h1>
+          <p>无内置默认宠物。导入图片、动图、状态图文件夹或 .agypet 包即可启用。</p>
+        </div>
+
+        <div id="dropzone" class="dropzone">
+          <div>
+            <div class="dropzone-title">拖入素材或选择本地文件</div>
+            <div class="dropzone-hint">支持 PNG / GIF / WebP / APNG / SVG、Sprite Sheet + pet.json、.agypet</div>
+          </div>
+          <div class="btn-row">
+            <button id="btn-import-folder" class="btn btn-primary">文件夹</button>
+            <button id="btn-import-file" class="btn">单图 / 动图</button>
+            <button id="btn-import-archive" class="btn">.agypet</button>
+          </div>
+        </div>
+
+        <div id="pet-grid" class="pet-grid"></div>
+      </section>
+
+      <section id="tab-appearance" class="panel">
+        <div class="section-head">
+          <h1>尺寸与气泡</h1>
+          <p>桌面端也可按住 Ctrl + 滚轮无级调节宠物大小。</p>
+        </div>
+
+        <div class="settings-list">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">宠物缩放</div>
+              <div class="setting-desc">40% 至 250%，气泡字号保持独立可读</div>
+            </div>
+            <div class="range-wrap">
+              <input id="input-scale" type="range" min="0.4" max="2.5" step="0.05" value="1.0" />
+              <span id="val-scale" class="mono-val">100%</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-label">快速预设</div>
+            <div class="btn-row">
+              <button class="btn preset-scale" data-scale="0.7">70%</button>
+              <button class="btn preset-scale" data-scale="1.0">100%</button>
+              <button class="btn preset-scale" data-scale="1.45">145%</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">气泡最大宽度</div>
+              <div class="setting-desc">限制横向展开范围</div>
+            </div>
+            <div class="range-wrap">
+              <input id="input-bubble-width" type="range" min="200" max="360" step="10" value="268" />
+              <span id="val-bubble-width" class="mono-val">268px</span>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">回复预览行数</div>
+              <div class="setting-desc">超出部分自动使用省略号截断</div>
+            </div>
+            <div class="range-wrap">
+              <input id="input-bubble-lines" type="range" min="1" max="4" step="1" value="2" />
+              <span id="val-bubble-lines" class="mono-val">2 行</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-behavior" class="panel">
+        <div class="section-head">
+          <h1>行为与隐私</h1>
+          <p>控制后台提醒、全屏避让与回复正文脱敏。</p>
+        </div>
+
+        <div class="settings-list">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">隐私模式</div>
+              <div class="setting-desc">仅显示项目名称与状态，隐藏最新回复正文</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-privacy" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">无边框 / 全屏保留宠物置顶</div>
+              <div class="setting-desc">在无边框全屏游戏、全屏视频或演示窗口上方持续保留并置顶宠物</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-keep-fullscreen" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">全屏自动隐藏</div>
+              <div class="setting-desc">检测到全屏应用时自动隐藏宠物与气泡</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-fullscreen" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">完成提示音</div>
+              <div class="setting-desc">项目完成或等待审批时播放轻提示音</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-sound" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">直达后自动收起已完成气泡</div>
+              <div class="setting-desc">点击气泡跳转 Antigravity 后自动消掉已完成卡片</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-autodismiss" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">边缘磁吸</div>
+              <div class="setting-desc">拖拽靠近屏幕边缘或任务栏时轻度吸附</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-snap" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer-bar">
+      <span id="info-data-dir">Loading...</span>
+      <span>127.0.0.1:<span id="info-port">47821</span></span>
+    </footer>
+  </div>
+  <script src="js/settings.js"></script>
+</body>
+</html>

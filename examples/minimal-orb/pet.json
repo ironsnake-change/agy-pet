@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "minimal-orb",
+  "name": "Minimal Orb (Example)",
+  "author": "agy-pet (CC0)",
+  "renderer": "frames",
+  "pixelated": false,
+  "baseSize": {
+    "width": 112,
+    "height": 112
+  },
+  "bubbleAnchor": {
+    "offsetX": 0,
+    "offsetY": -6
+  },
+  "states": {
+    "idle": { "src": "assets/idle.svg", "loop": true },
+    "working": { "src": "assets/working.svg", "loop": true },
+    "done": { "src": "assets/done.svg", "loop": false, "durationMs": 2200 },
+    "error": { "src": "assets/error.svg", "loop": false, "durationMs": 2200 }
+  }
+}

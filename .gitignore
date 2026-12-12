@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Local caches & temporary files
+.cache/
+*.log
+
+# User runtime data, local configs, Electron profile & personal pet packs (no copyrighted assets in git)
+data/
+*.agypet
+
+# Local debug previews & verification sheets
+*-preview*.png
+*-check.png
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

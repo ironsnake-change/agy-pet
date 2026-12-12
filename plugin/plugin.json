@@ -1,0 +1,10 @@
+{
+  "name": "agy-pet",
+  "displayName": "Antigravity Desktop Pet",
+  "description": "Customizable desktop companion pet that reacts to Antigravity project lifecycle events with Antigravity-styled stacked status bubbles.",
+  "suggestedPrompts": [
+    "把当前目录的动图或图片打包成一个 Antigravity 宠物包",
+    "启动或检查桌面宠物悬浮窗服务状态",
+    "帮我把自定义宠物导入并切换为当前活跃宠物"
+  ]
+}
