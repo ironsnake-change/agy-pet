@@ -17,8 +17,8 @@ A minimalist, cool-toned customizable desktop companion plugin for **Antigravity
   - Top bar displays the active project / conversation title (synced with `ConversationService`); bottom bar displays the latest model response from `transcript.jsonl` with strict ellipsis truncation.
   - Hidden completely when no project is active.
   - Completed projects display a sage-green checkmark on the right; hovering reveals a top-left `x` dismiss button and a **Focus** button that brings Antigravity to the foreground.
-  - Multiple concurrent projects stack in up to 3 layered cards (`+N` badge) and smoothly fan out on hover.
-  - Auto-dismisses completed bubbles when you manually switch back to Antigravity to inspect the project.
+  - One latest bubble per project. The project ID takes precedence over normalized workspace roots and the root conversation. Dismissing it does not uncover older errors. Independent projects still stack.
+  - On Windows, Focus targets the originating app (AGY Lab or Antigravity) and uses UI Automation to locate the conversation. A missing sidebar entry, ambiguous windows or denied focus can prevent a direct jump. Unconfirmed jumps keep the bubble and show feedback, without launching the other app.
 - **Flexible Resizing & Controls**:
   - `Ctrl + Mouse Wheel` over the pet for continuous scaling (`40%`–`250%`), explicit corner-drag Resize Mode via right-click menu, or slider/presets in Pet Studio.
   - `Alt+Shift+P` global show/hide hotkey, privacy mode, optional subtle completion chime, and independent **Keep Above Borderless/Fullscreen** vs **Auto-Hide on Fullscreen** toggles.
@@ -104,7 +104,7 @@ All settings are persisted in `data/config.json` (gitignored):
 | `bubble.maxWidthPx` | `280` | Max bubble width in px |
 | `bubble.maxLines` | `2` | Max response preview lines before ellipsis |
 | `bubble.privacyMode` | `false` | Hide response body and show project name + status only |
-| `bubble.autoDismissOnFocus` | `true` | Auto-dismiss completed bubbles when switching to Antigravity |
+| `bubble.autoDismissOnFocus` | `true` | Dismiss only the completed bubble matching the verified foreground conversation |
 | `bubble.stripPrefixPatterns` | `[]` | Optional array of regex strings stripped from leading response lines |
 | `behavior.keepAboveFullscreen` | `false` | Keep pet pinned above borderless fullscreen games/videos |
 | `behavior.hideOnFullscreen` | `true` | Automatically hide pet when a fullscreen app is active |
@@ -122,6 +122,7 @@ npm run install-plugin # Re-sync plugin manifest into ~/.gemini/config/plugins/a
 npm start              # Manually launch the desktop overlay (also via start-pet.bat)
 npm test               # Run unit tests
 npm run test:e2e       # Run end-to-end hook, auth, and dynamic-port tests
+npm run test:electron  # Isolated Electron window: drag, blur, sprites and mid-click updates
 ```
 
 ---

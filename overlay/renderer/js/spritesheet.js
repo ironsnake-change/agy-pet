@@ -34,7 +34,7 @@
 
       if (!img || img.dataset?.src !== asset.url) {
         img = new Image();
-        img.dataset = { src: asset.url };
+        img.dataset.src = asset.url;
         img.src = asset.url;
         frameIdx = 0;
       }

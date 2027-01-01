@@ -190,7 +190,7 @@ class HookServer {
         if (project?.transcriptPath) {
           this.transcriptTailer.watch(project.conversationId, project.transcriptPath);
         }
-        if (project && this.conversationSync && !project.workspacePath) {
+        if (project && this.conversationSync && (!project.conversationTitle || !project.workspacePath || !project.projectId)) {
           this.conversationSync.syncConversation(project.conversationId).catch(() => {});
         }
         return this._sendJson(res, 200, { ok: true, petState: this.stateStore.resolvePetState() });

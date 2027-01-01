@@ -1,12 +1,14 @@
 "use strict";
 
 const { spawn, execFile } = require("node:child_process");
+const { createNavigator } = require("./navigation");
 
 /**
  * Persistent lightweight Win32 helper process.
  * Compiles P/Invoke definitions ONCE at startup and communicates over stdin/stdout JSON lines,
  * eliminating repeated powershell.exe + Add-Type spawns (low CPU, avoids EDR false positives).
  */
+const conversationUI = require("node:fs").readFileSync(require("node:path").join(__dirname, "conversation-window.ps1"), "utf8").trim();
 const PERSISTENT_PS_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type @"
@@ -16,29 +18,46 @@ using System.Runtime.InteropServices;
 public struct AGY_RECT { public int Left; public int Top; public int Right; public int Bottom; }
 public struct AGY_MONITORINFO { public int cbSize; public AGY_RECT rcMonitor; public AGY_RECT rcWork; public uint dwFlags; }
 public class AgyWin32Helper {
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+  [DllImport("shlwapi.dll", CharSet=CharSet.Unicode)] static extern int AssocQueryString(uint flags, uint str, string assoc, string extra, StringBuilder output, ref uint size);
+  public static string HostExecutable(bool standard) {
+    uint size = 2048;
+    var output = new StringBuilder((int)size);
+    // ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE: include the user's effective handler.
+    return AssocQueryString(0x1000, 2, standard ? "antigravity" : "agy-lab", "open", output, ref size) == 0 ? output.ToString() : "";
+  }
+  public static uint WindowPid(IntPtr hwnd) {
+    uint pid;
+    GetWindowThreadProcessId(hwnd, out pid);
+    return pid;
+  }
+  public static bool IsAppWindow(IntPtr hwnd) {
+    if (!IsWindowVisible(hwnd) || GetWindow(hwnd, 4) != IntPtr.Zero) return false;
+    var cls = new StringBuilder(128);
+    GetClassName(hwnd, cls, cls.Capacity);
+    return cls.ToString() == "Chrome_WidgetWin_1" && GetWindowTextLengthW(hwnd) > 0;
+  }
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll", ExactSpelling=true)] public static extern int GetWindowTextLengthW(IntPtr hWnd);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int maxCount);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int maxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out AGY_RECT lpRect);
   [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
   [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref AGY_MONITORINFO lpmi);
   [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
   [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 }
 "@
 
+${conversationUI}
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 Write-Output '{"ready":true}'
@@ -89,7 +108,11 @@ while ($true) {
         }
       }
     }
-    Write-Output (@{ id=$id; isFullscreen=$isFs; processName=$procName; title=$title } | ConvertTo-Json -Compress)
+    $cid = ""
+    if ($req.readConversation -and $procName -in @('Antigravity Lab','AGY Lab','Antigravity')) {
+      try { $cid = Active-Conversation ([System.Windows.Automation.AutomationElement]::FromHandle($h)) } catch {}
+    }
+    Write-Output (@{ id=$id; isFullscreen=$isFs; processName=$procName; title=$title; conversationId=$cid } | ConvertTo-Json -Compress)
   }
   elseif ($op -eq "strip") {
     $h = [IntPtr][long]$req.hwnd
@@ -105,57 +128,60 @@ while ($true) {
     [void][AgyWin32Helper]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0037)
     Write-Output (@{ id=$id; ok=$true } | ConvertTo-Json -Compress)
   }
-  elseif ($op -eq "focus") {
-    $targetProj = if ($req.projectName) { ([string]$req.projectName).ToLower() } else { "" }
-    $script:bestHwnd = [IntPtr]::Zero
-    $script:bestScore = -1
+  elseif ($op -eq "select") {
+    $h = [IntPtr][long]$req.hwnd
+    $direct = $false
+    if ([AgyWin32Helper]::WindowPid($h) -eq $req.pid -and [AgyWin32Helper]::IsAppWindow($h)) {
+      try { $direct = Select-Conversation $h $req.conversationId $req.title } catch {}
+    }
+    Write-Output (@{ id=$id; direct=($direct -eq $true); focused=([AgyWin32Helper]::GetForegroundWindow() -eq $h) } | ConvertTo-Json -Compress)
+  }
+  elseif ($op -eq "windows") {
+    $script:apps = @{}
+    $names = if ($req.standard) { 'Antigravity' } else { 'Antigravity Lab','AGY Lab' }
+    foreach ($app in (Get-Process -Name $names -ErrorAction SilentlyContinue)) {
+      $script:apps[$app.Id] = $app.Path
+    }
+    $script:windows = New-Object System.Collections.ArrayList
     $cb = [AgyWin32Helper+EnumWindowsProc]{
       param($hWnd, $lParam)
-      if (-not [AgyWin32Helper]::IsWindowVisible($hWnd)) { return $true }
-      $len = [AgyWin32Helper]::GetWindowTextLength($hWnd)
-      if ($len -le 0) { return $true }
-      $sb = New-Object System.Text.StringBuilder ($len + 1)
-      [void][AgyWin32Helper]::GetWindowText($hWnd, $sb, $sb.Capacity)
-      $titleLow = $sb.ToString().ToLower()
-      if ($titleLow -like "*antigravity desktop pet*" -or $titleLow -like "*agy-pet*") { return $true }
-
-      $pidOut = 0
-      [void][AgyWin32Helper]::GetWindowThreadProcessId($hWnd, [ref]$pidOut)
-      $procName = ""
-      try { $procName = (Get-Process -Id $pidOut -ErrorAction SilentlyContinue).ProcessName.ToLower() } catch {}
-
-      $score = -1
-      $isAgy = ($procName -like "*antigravity*") -or ($titleLow -like "*antigravity*")
-      if ($isAgy) {
-        $score = 10
-        if ($targetProj -and $titleLow.Contains($targetProj)) { $score = 100 }
-      } elseif ($targetProj -and $titleLow.Contains($targetProj) -and ($procName -in @("code","cursor","windsurf","electron"))) {
-        $score = 50
-      }
-
-      if ($score -gt $script:bestScore) {
-        $script:bestScore = $score
-        $script:bestHwnd = $hWnd
+      $owner = [int][AgyWin32Helper]::WindowPid($hWnd)
+      if ($script:apps.ContainsKey($owner) -and [AgyWin32Helper]::IsAppWindow($hWnd)) {
+        $sb = New-Object System.Text.StringBuilder 1024
+        [void][AgyWin32Helper]::GetWindowText($hWnd, $sb, $sb.Capacity)
+        [void]$script:windows.Add(@{ hwnd=$hWnd.ToInt64().ToString(); pid=$owner; path=$script:apps[$owner]; title=$sb.ToString() })
       }
       return $true
     }
-    [void][AgyWin32Helper]::EnumWindows($cb, [IntPtr]::Zero)
-    if ($script:bestHwnd -ne [IntPtr]::Zero) {
-      if ([AgyWin32Helper]::IsIconic($script:bestHwnd)) {
-        [void][AgyWin32Helper]::ShowWindowAsync($script:bestHwnd, 9)
-      }
-      $fg = [AgyWin32Helper]::GetForegroundWindow()
-      $fgPid = 0
-      $fgTid = [AgyWin32Helper]::GetWindowThreadProcessId($fg, [ref]$fgPid)
-      $curTid = [AgyWin32Helper]::GetCurrentThreadId()
-      if ($fgTid -ne $curTid) { [void][AgyWin32Helper]::AttachThreadInput($curTid, $fgTid, $true) }
-      [void][AgyWin32Helper]::BringWindowToTop($script:bestHwnd)
-      [void][AgyWin32Helper]::SetForegroundWindow($script:bestHwnd)
-      if ($fgTid -ne $curTid) { [void][AgyWin32Helper]::AttachThreadInput($curTid, $fgTid, $false) }
-      Write-Output (@{ id=$id; ok=$true; detail="FOCUSED:$($script:bestScore)" } | ConvertTo-Json -Compress)
-    } else {
-      Write-Output (@{ id=$id; ok=$false; detail="NOT_FOUND" } | ConvertTo-Json -Compress)
+    if (-not [AgyWin32Helper]::EnumWindows($cb, [IntPtr]::Zero)) { $script:windows.Clear() }
+    Write-Output (@{ id=$id; windows=$script:windows.ToArray(); executable=[AgyWin32Helper]::HostExecutable([bool]$req.standard) } | ConvertTo-Json -Depth 4 -Compress)
+  }
+  elseif ($op -eq "focus") {
+    $h = [IntPtr][long]$req.hwnd
+    $app = Get-Process -Id $req.pid -ErrorAction SilentlyContinue
+    $names = if ($req.standard) { 'Antigravity' } else { 'Antigravity Lab','AGY Lab' }
+    if (-not $app -or $app.Path -ne $req.path -or $app.ProcessName -notin $names -or
+        [AgyWin32Helper]::WindowPid($h) -ne $req.pid -or -not [AgyWin32Helper]::IsAppWindow($h)) {
+      Write-Output (@{ id=$id; reason='stale-window' } | ConvertTo-Json -Compress)
+      continue
     }
+    if ([AgyWin32Helper]::IsIconic($h)) { [void][AgyWin32Helper]::ShowWindowAsync($h, 9) }
+    [void][AgyWin32Helper]::SetForegroundWindow($h)
+    $focused = $false
+    for ($i=0; $i -le 10; $i++) {
+      if ($i -gt 0) { Start-Sleep -Milliseconds 25 }
+      if ([AgyWin32Helper]::GetForegroundWindow() -eq $h -and -not [AgyWin32Helper]::IsIconic($h) -and
+          [AgyWin32Helper]::WindowPid($h) -eq $req.pid) {
+        $focused = $true
+        break
+      }
+    }
+    $exe = [AgyWin32Helper]::HostExecutable([bool]$req.standard)
+    if ([AgyWin32Helper]::WindowPid($h) -ne $req.pid -or -not [AgyWin32Helper]::IsAppWindow($h) -or $app.HasExited) {
+      Write-Output (@{ id=$id; reason='stale-window' } | ConvertTo-Json -Compress)
+      continue
+    }
+    Write-Output (@{ id=$id; focused=$focused; live=$true; executable=$exe } | ConvertTo-Json -Compress)
   }
 }
 `;
@@ -194,10 +220,15 @@ function ensureHelper() {
     helperProc = proc;
 
     const readyTimer = setTimeout(() => {
-      if (!helperReady) resolve(false);
+      if (!helperReady && helperProc === proc) {
+        proc.kill();
+        resetHelper();
+        resolve(false);
+      }
     }, 5000);
     if (readyTimer.unref) readyTimer.unref();
 
+    proc.stdin.on("error", () => { if (helperProc === proc) resetHelper(); });
     proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (chunk) => {
       stdoutBuf += chunk;
@@ -229,12 +260,12 @@ function ensureHelper() {
 
     proc.on("exit", () => {
       clearTimeout(readyTimer);
-      resetHelper();
+      if (helperProc === proc) resetHelper();
       resolve(false);
     });
     proc.on("error", () => {
       clearTimeout(readyTimer);
-      resetHelper();
+      if (helperProc === proc) resetHelper();
       resolve(false);
     });
   });
@@ -265,29 +296,35 @@ async function sendHelperOp(op, payload = {}, timeoutMs = 1500) {
   });
 }
 
-async function focusAntigravityWindow({ projectName = "", workspacePath = "", conversationId = "" } = {}) {
+const windowsNavigator = createNavigator(sendHelperOp, payload => sendHelperOp("select", payload, 3000));
+
+async function navigateToConversation(target = {}, options = {}) {
+  if (process.platform === "win32") return windowsNavigator.navigateToConversation(target, options);
+  if (process.platform === "darwin") return focusAntigravityWindow(target);
+  return { ok: false, focused: false, dispatched: false, direct: false, reason: "unsupported-platform" };
+}
+
+// Keep legacy macOS activation separate from the Windows-only Lab route.
+function focusAntigravityWindow(target = {}) {
   if (process.platform === "darwin") {
+    const { conversationId = "", workspacePath = "" } = target;
     return new Promise((resolve) => {
       execFile("osascript", ["-e", 'tell application "Antigravity" to activate'], { timeout: 2000 }, (err) => {
         resolve({ ok: !err, detail: err ? err.message : "MACOS_ACTIVATED", conversationId, workspacePath });
       });
     });
   }
-  if (process.platform !== "win32") {
-    return { ok: false, reason: "unsupported-platform" };
-  }
-  const res = await sendHelperOp("focus", { projectName }, 2500);
-  if (!res) return { ok: false, reason: "helper-timeout", conversationId, workspacePath };
-  return { ok: Boolean(res.ok), detail: res.detail || "", conversationId, workspacePath };
+  return navigateToConversation(target);
 }
 
-async function getForegroundState() {
+async function getForegroundState(readConversation = false) {
   if (process.platform !== "win32") {
     return { isFullscreen: false, processName: "", title: "" };
   }
-  const res = await sendHelperOp("fg", {}, 1200);
+  const res = await sendHelperOp("fg", { readConversation }, 1800);
   if (!res) return { isFullscreen: false, processName: "", title: "" };
   return {
+    conversationId: res.conversationId || "",
     isFullscreen: Boolean(res.isFullscreen),
     processName: String(res.processName || ""),
     title: String(res.title || "")
@@ -319,6 +356,8 @@ function closeBridge() {
 
 module.exports = {
   focusAntigravityWindow,
+  navigateToConversation,
+  inspectNavigationTarget: windowsNavigator.inspectNavigationTarget,
   isForegroundFullscreen,
   getForegroundState,
   stripOverlayFrame,

@@ -342,7 +342,23 @@ html, body {
 /* ==========================================================================
    Pet Container & Resize Controls
    ========================================================================== */
+.bubble-card [hidden] { display: none; }
+
+#jump-feedback:not(:empty) {
+  position: absolute;
+  bottom: 24px;
+  max-width: 92%;
+  z-index: 60;
+  padding: 5px 9px;
+  background: var(--bg-dialog);
+  color: var(--text-primary);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  pointer-events: none;
+}
+
 #pet-shell {
+  touch-action: none;
   position: relative;
   display: flex;
   align-items: center;

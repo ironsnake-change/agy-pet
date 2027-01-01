@@ -26,7 +26,54 @@
     let collapseTimer = null;
     let lastBubbles = [];
     let lastConfig = null;
-    const announcedCompleted = new Set();
+    const cards = new Map();
+    let pending = false;
+    let feedbackTimer;
+    const feedback = document.createElement("div");
+    feedback.id = "jump-feedback";
+    feedback.setAttribute("role", "status");
+    stageEl.appendChild(feedback);
+
+    async function jump(card) {
+      if (pending) return;
+      pending = true;
+      clearTimeout(feedbackTimer);
+      feedback.textContent = "正在定位会话…";
+      try {
+        const result = await onFocus(card.bubble);
+        if (result?.direct && result.focused) feedback.textContent = "";
+        else if (result?.focused) feedback.textContent = "已切到应用，未确认目标会话";
+        else if (result?.reason === "stale-bubble") feedback.textContent = "项目已更新，请点击最新气泡";
+        else feedback.textContent = "未能切换，请确认目标窗口已打开";
+      } catch {
+        feedback.textContent = "跳转失败，请重试";
+      } finally {
+        pending = false;
+        feedbackTimer = setTimeout(() => { feedback.textContent = ""; }, 3000);
+      }
+    }
+
+    function createCard() {
+      const card = document.createElement("div");
+      card.innerHTML = `
+        <button class="btn-dismiss" title="关闭气泡">${ICON_CLOSE}</button>
+        <div class="bubble-content">
+          <div class="bubble-header">
+            <span class="status-dot"></span><span class="project-name"></span>
+            <span class="meta-pill"></span><span class="stack-count-badge"></span>
+          </div>
+          <div class="bubble-body"></div>
+        </div>
+        <div class="bubble-right">
+          <button class="btn-jump" title="定位此会话"><span>直达</span>${ICON_JUMP}</button>
+          <div class="done-check" title="项目已完成，点击检看">${ICON_CHECK}</div>
+        </div>`;
+      card.addEventListener("click", ev => {
+        if (ev.target.closest(".btn-dismiss")) onDismiss(card.bubble.conversationId);
+        else jump(card);
+      });
+      return card;
+    }
 
     function render(bubbles, config) {
       lastBubbles = bubbles || [];
@@ -37,11 +84,16 @@
         stageEl.style.setProperty("--bubble-max-lines", String(config.bubble.maxLines || 2));
       }
 
+      const ids = new Set(lastBubbles.map(b => b.conversationId));
+      for (const [id, card] of cards) {
+        if (ids.has(id)) continue;
+        card.remove();
+        cards.delete(id);
+      }
       if (lastBubbles.length === 0) {
         bubbleStackEl.classList.add("empty");
         bubbleStackEl.classList.remove("expanded");
         bubbleStackEl.classList.add("collapsed");
-        bubbleStackEl.innerHTML = "";
         isExpanded = false;
         return;
       }
@@ -53,104 +105,33 @@
       const maxLayers = config?.bubble?.maxCollapsedLayers || 3;
       const privacyMode = Boolean(config?.bubble?.privacyMode);
 
-      for (const b of lastBubbles) {
-        if (b.status === "completed" && !announcedCompleted.has(b.conversationId)) {
-          announcedCompleted.add(b.conversationId);
-          onCompletedCue("done");
-        } else if (b.status === "running") {
-          announcedCompleted.delete(b.conversationId);
-        }
-      }
-
-      bubbleStackEl.innerHTML = "";
-
+      // Keep button identity between pointerdown and click, even under rapid hook updates.
       lastBubbles.forEach((b, idx) => {
-        const card = document.createElement("div");
+        let card = cards.get(b.conversationId);
+        if (!card) {
+          card = createCard();
+          cards.set(b.conversationId, card);
+        }
+        if (b.status === "completed" && card.bubble?.status !== "completed") onCompletedCue("done");
+        card.bubble = b;
         card.className = `bubble-card status-${b.status}`;
         card.dataset.conversationId = b.conversationId;
         card.dataset.stackIdx = String(Math.min(idx, maxLayers - 1));
-        if (idx >= maxLayers) {
-          card.dataset.hiddenLayer = "true";
-        }
-
-        const dismissBtn = document.createElement("button");
-        dismissBtn.className = "btn-dismiss";
-        dismissBtn.title = "关闭气泡";
-        dismissBtn.innerHTML = ICON_CLOSE;
-        dismissBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          onDismiss(b.conversationId);
-        });
-        card.appendChild(dismissBtn);
-
-        const content = document.createElement("div");
-        content.className = "bubble-content";
-
-        const header = document.createElement("div");
-        header.className = "bubble-header";
-
-        const dot = document.createElement("span");
-        dot.className = "status-dot";
-        header.appendChild(dot);
-
-        const title = document.createElement("span");
-        title.className = "project-name";
-        title.textContent = b.projectName || "Antigravity";
-        title.title = b.projectName || "";
-        header.appendChild(title);
-
-        if (b.subagentCount > 0) {
-          const subPill = document.createElement("span");
-          subPill.className = "meta-pill";
-          subPill.textContent = `${b.subagentCount} agents`;
-          header.appendChild(subPill);
-        }
-
-        if (!isExpanded && idx === 0 && lastBubbles.length > 1) {
-          const stackBadge = document.createElement("span");
-          stackBadge.className = "stack-count-badge";
-          stackBadge.textContent = `+${lastBubbles.length - 1}`;
-          header.appendChild(stackBadge);
-        }
-
-        const body = document.createElement("div");
-        body.className = "bubble-body";
-        if (privacyMode) {
-          body.classList.add("privacy-redacted");
-          body.textContent = statusSummaryText(b);
-        } else {
-          body.textContent = b.latestResponse || statusSummaryText(b);
-        }
-
-        content.appendChild(header);
-        content.appendChild(body);
-        card.appendChild(content);
-
-        const right = document.createElement("div");
-        right.className = "bubble-right";
-
-        const jumpBtn = document.createElement("button");
-        jumpBtn.className = "btn-jump";
-        jumpBtn.title = "将 Antigravity 切换到最上层并直达该项目";
-        jumpBtn.innerHTML = `<span>直达</span>${ICON_JUMP}`;
-        jumpBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          onFocus(b);
-        });
-        right.appendChild(jumpBtn);
-
-        if (b.status === "completed") {
-          const check = document.createElement("div");
-          check.className = "done-check";
-          check.title = "项目已完成，点击检看";
-          check.innerHTML = ICON_CHECK;
-          right.appendChild(check);
-        }
-
-        card.appendChild(right);
-        card.addEventListener("click", () => onFocus(b));
-
-        bubbleStackEl.appendChild(card);
+        card.dataset.hiddenLayer = String(idx >= maxLayers);
+        const title = card.querySelector(".project-name");
+        title.title = title.textContent = b.projectName || "Antigravity";
+        const pill = card.querySelector(".meta-pill");
+        pill.hidden = !b.subagentCount;
+        pill.textContent = `${b.subagentCount || 0} agents`;
+        const badge = card.querySelector(".stack-count-badge");
+        badge.hidden = isExpanded || idx !== 0 || lastBubbles.length < 2;
+        badge.textContent = `+${lastBubbles.length - 1}`;
+        const body = card.querySelector(".bubble-body");
+        body.classList.toggle("privacy-redacted", privacyMode);
+        body.textContent = (!privacyMode && b.latestResponse) || statusSummaryText(b);
+        card.querySelector(".done-check").hidden = b.status !== "completed";
+        const at = bubbleStackEl.children[idx];
+        if (at !== card) bubbleStackEl.insertBefore(card, at || null);
       });
     }
 

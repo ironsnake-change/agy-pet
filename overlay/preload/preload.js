@@ -1,6 +1,6 @@
 "use strict";
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("agyPet", {
   // Initial bootstrap & state
@@ -13,21 +13,23 @@ contextBridge.exposeInMainWorld("agyPet", {
   pickAndImportFile: () => ipcRenderer.invoke("pet:pick-file"),
   pickAndImportFolder: () => ipcRenderer.invoke("pet:pick-folder"),
   pickAndImportArchive: () => ipcRenderer.invoke("pet:pick-archive"),
-  importDroppedPath: (filePath) => ipcRenderer.invoke("pet:import-path", filePath),
+  importDroppedFile: (file) => ipcRenderer.invoke("pet:import-path", webUtils.getPathForFile(file)),
   exportPetArchive: (petId) => ipcRenderer.invoke("pet:export-archive", petId),
 
   // Config & sizing
   updateConfig: (patch) => ipcRenderer.invoke("config:update", patch),
-  saveNormalizedPosition: (pos) => ipcRenderer.invoke("window:save-position", pos),
 
   // Bubble actions
   dismissBubble: (conversationId) => ipcRenderer.invoke("bubble:dismiss", conversationId),
   focusProject: (bubble) => ipcRenderer.invoke("bubble:focus-project", bubble),
 
   // Overlay window controls
+  cursorInOverlay: () => ipcRenderer.invoke("overlay:cursor"),
   setIgnoreMouseEvents: (ignore) => ipcRenderer.send("overlay:ignore-mouse", ignore),
-  moveOverlayBy: (dx, dy) => ipcRenderer.send("overlay:move-by", { dx, dy }),
-  endOverlayDrag: () => ipcRenderer.invoke("overlay:end-drag"),
+  beginOverlayDrag: () => ipcRenderer.send("overlay:begin-drag"),
+  moveOverlayDrag: (dx, dy) => ipcRenderer.send("overlay:move-drag", { dx, dy }),
+  endOverlayDrag: () => ipcRenderer.send("overlay:end-drag"),
+  onVisibility: (cb) => { ipcRenderer.on("overlay:visibility", (_e, visible) => cb(visible)); },
   openContextMenu: () => ipcRenderer.send("overlay:context-menu"),
   openSettings: () => ipcRenderer.send("window:open-settings"),
   triggerPetInteraction: (state) => ipcRenderer.send("pet:interact", state),

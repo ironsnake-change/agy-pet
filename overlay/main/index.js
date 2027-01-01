@@ -13,13 +13,11 @@ const { stripOverlayFrame, closeBridge } = require("./win32-bridge");
 const { createTrayManager } = require("./tray-manager");
 const { createForegroundMonitor } = require("./foreground-monitor");
 const { registerIpcHandlers } = require("./ipc-handlers");
+const { resolveOverlayBounds, placement } = require("./overlay-position");
 
 // Keep Electron userData strictly inside the configured dataDir (portable, avoids polluting OS profile)
 const dataDir = getDataDir();
 app.setPath("userData", path.join(dataDir, ".electron-userdata"));
-
-const OVERLAY_WIDTH = 440;
-const OVERLAY_HEIGHT = 660;
 
 let overlayWin = null;
 let settingsWin = null;
@@ -32,72 +30,17 @@ let conversationSync = null;
 let petManager = null;
 let hookServer = null;
 
+let overlayInteractive = false;
 let userHidden = false;
 let fullscreenHidden = false;
 let resizeMode = false;
 
-function resolveOverlayBounds(cfg) {
-  const displays = screen.getAllDisplays();
-  let target = screen.getPrimaryDisplay();
-  if (cfg.position?.monitorId && cfg.position.monitorId !== "primary") {
-    const found = displays.find((d) => String(d.id) === String(cfg.position.monitorId));
-    if (found) target = found;
-  }
-
-  const wa = target.workArea;
-  const normX = Math.max(0, Math.min(1, Number(cfg.position?.normX ?? 0.88)));
-  const normY = Math.max(0, Math.min(1, Number(cfg.position?.normY ?? 0.82)));
-  const maxX = wa.x + wa.width - OVERLAY_WIDTH;
-  const maxY = wa.y + wa.height - OVERLAY_HEIGHT;
-
-  return {
-    x: Math.round(Math.max(wa.x - 40, Math.min(maxX + 40, wa.x + normX * (wa.width - OVERLAY_WIDTH)))),
-    y: Math.round(Math.max(wa.y - 40, Math.min(maxY + 20, wa.y + normY * (wa.height - OVERLAY_HEIGHT)))),
-    width: OVERLAY_WIDTH,
-    height: OVERLAY_HEIGHT
-  };
-}
-
-function clampAndSaveOverlayPosition() {
+function clampAndSaveOverlayPosition(target) {
   if (!overlayWin || overlayWin.isDestroyed()) return;
-  const cfg = configStore.get();
-  const bounds = overlayWin.getBounds();
-  const center = {
-    x: bounds.x + Math.round(bounds.width / 2),
-    y: bounds.y + Math.round(bounds.height * 0.78)
-  };
-  const display = screen.getDisplayNearestPoint(center);
-  const wa = display.workArea;
-
-  let nx = bounds.x;
-  let ny = bounds.y;
-
-  if (cfg.behavior?.snapToEdges) {
-    const snapThreshold = 20;
-    const rightEdge = wa.x + wa.width - bounds.width;
-    const bottomEdge = wa.y + wa.height - bounds.height;
-    if (Math.abs(nx - wa.x) <= snapThreshold) nx = wa.x;
-    else if (Math.abs(nx - rightEdge) <= snapThreshold) nx = rightEdge;
-    if (Math.abs(ny - wa.y) <= snapThreshold) ny = wa.y;
-    else if (Math.abs(ny - bottomEdge) <= snapThreshold) ny = bottomEdge;
-  }
-
-  nx = Math.max(wa.x - 60, Math.min(wa.x + wa.width - bounds.width + 60, nx));
-  ny = Math.max(wa.y - 80, Math.min(wa.y + wa.height - bounds.height + 20, ny));
-
-  if (nx !== bounds.x || ny !== bounds.y) {
-    overlayWin.setBounds({ x: Math.round(nx), y: Math.round(ny), width: bounds.width, height: bounds.height });
-  }
-
-  const denomX = Math.max(1, wa.width - bounds.width);
-  const denomY = Math.max(1, wa.height - bounds.height);
-  configStore.update({
-    position: {
-      monitorId: String(display.id),
-      normX: Math.max(0, Math.min(1, (nx - wa.x) / denomX)),
-      normY: Math.max(0, Math.min(1, (ny - wa.y) / denomY))
-    }
-  });
+  const { bounds, position } = placement(screen, target, configStore.get().behavior.snapToEdges);
+  overlayWin.setBounds(bounds);
+  configStore.update({ position });
+  return bounds;
 }
 
 function broadcast(channel, payload) {
@@ -111,12 +54,16 @@ function syncVisibility() {
   const cfg = configStore.get();
   const hasPet = Boolean(cfg.activePetId && petManager.getPet(cfg.activePetId));
   const shouldShow = hasPet && !userHidden && !fullscreenHidden;
+  if (shouldShow !== overlayInteractive) {
+    overlayInteractive = shouldShow;
+    overlayWin.setIgnoreMouseEvents(true, { forward: shouldShow });
+    overlayWin.webContents.send("overlay:visibility", shouldShow);
+  }
   if (shouldShow) {
     if (!overlayWin.isVisible()) overlayWin.showInactive();
     overlayWin.setOpacity(1);
   } else if (overlayWin.isVisible()) {
     overlayWin.setOpacity(0);
-    overlayWin.setIgnoreMouseEvents(true, { forward: false });
   }
 }
 
@@ -136,7 +83,7 @@ function applyOverlayWindowFlags(cfg) {
 
 function createOverlayWindow() {
   const cfg = configStore.get();
-  const bounds = resolveOverlayBounds(cfg);
+  const bounds = resolveOverlayBounds(screen, cfg.position);
 
   overlayWin = new BrowserWindow({
     x: bounds.x,
@@ -165,11 +112,11 @@ function createOverlayWindow() {
     }
   });
 
-  applyOverlayWindowFlags(cfg);
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
   overlayWin.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 
   overlayWin.once("ready-to-show", async () => {
+    applyOverlayWindowFlags(configStore.get());
     await stripOverlayFrame(overlayWin.getNativeWindowHandle());
     syncVisibility();
   });
@@ -250,6 +197,7 @@ if (!gotLock) {
     });
     conversationSync = new ConversationSync(stateStore);
 
+    stateStore.on("projectRemoved", id => transcriptTailer.unwatch(id));
     transcriptTailer.on("response", ({ conversationId, text }) => {
       stateStore.updateLatestResponse(conversationId, text);
     });
@@ -337,6 +285,7 @@ if (!gotLock) {
       applyOverlayWindowFlags,
       registerHotkey,
       rebuildTrayMenu: () => trayManager.rebuild(),
+      isInteractive: () => overlayInteractive,
       clampAndSaveOverlayPosition,
       openSettingsWindow,
       popupContextMenu: () => trayManager.popup(overlayWin)
@@ -358,9 +307,13 @@ if (!gotLock) {
     });
     fgMonitor.start(1500);
 
-    screen.on("display-removed", () => {
+    function restorePosition() {
       if (!overlayWin || overlayWin.isDestroyed()) return;
-      overlayWin.setBounds(resolveOverlayBounds(configStore.get()));
+      overlayWin.setBounds(resolveOverlayBounds(screen, configStore.get().position));
+    }
+    screen.on("display-removed", restorePosition);
+    screen.on("display-metrics-changed", (_e, _display, changes) => {
+      if (changes.some(key => ["workArea", "bounds", "scaleFactor"].includes(key))) restorePosition();
     });
 
     const noAutoSettings = process.argv.includes("--no-auto-settings");

@@ -91,7 +91,7 @@ class ConfigStore {
   }
 
   _write(cfg) {
-    const tmp = `${this.configPath}.tmp`;
+    const tmp = `${this.configPath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), "utf8");
     fs.renameSync(tmp, this.configPath);
   }
@@ -106,7 +106,8 @@ class ConfigStore {
   }
 
   update(patch) {
-    this.config = deepMerge(this.config, patch);
+    // Studio and the overlay are separate processes with independent snapshots.
+    this.config = deepMerge(this._load(), patch);
     // Clamp scale safely (Requirement 8)
     this.config.scale = Math.max(0.4, Math.min(2.5, Number(this.config.scale) || 1.0));
     this.config.bubble.maxWidthPx = Math.max(180, Math.min(380, Number(this.config.bubble.maxWidthPx) || 280));

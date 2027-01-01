@@ -71,6 +71,7 @@ function extractAssistantTextFromLine(line, stripPrefixPatterns = []) {
   // Case 1: Antigravity native transcript.jsonl format:
   // { source: "MODEL", type: "PLANNER_RESPONSE", content: "..." }
   // Plus generic { role: "assistant" | "model", content: "..." }
+  if (!obj || typeof obj !== "object") return null;
   const role = String(obj.role || obj.author || obj.sender || "").toLowerCase();
   const typeUpper = String(obj.type || "").toUpperCase();
   const sourceUpper = String(obj.source || "").toUpperCase();
@@ -202,6 +203,8 @@ class TranscriptTailer extends EventEmitter {
     // Handle file truncation/rotation
     if (stat.size < entry.offset) {
       entry.offset = 0;
+      entry.latest = "";
+      entry.partial = null;
     }
     if (stat.size === entry.offset) {
       return entry.latest || null;
@@ -213,12 +216,13 @@ class TranscriptTailer extends EventEmitter {
     }
 
     const length = stat.size - entry.offset;
-    const buffer = Buffer.alloc(length);
+    let buffer = Buffer.alloc(length);
     let fd;
     try {
       fd = fs.openSync(entry.filePath, "r");
-      fs.readSync(fd, buffer, 0, length, entry.offset);
-      entry.offset = stat.size;
+      const bytes = fs.readSync(fd, buffer, 0, length, entry.offset);
+      entry.offset += bytes;
+      buffer = buffer.subarray(0, bytes);
     } catch {
       return null;
     } finally {
@@ -227,6 +231,10 @@ class TranscriptTailer extends EventEmitter {
       }
     }
 
+    // A write can stop mid-codepoint or mid-record. Preserve bytes until the next newline.
+    if (entry.partial) buffer = Buffer.concat([entry.partial, buffer]);
+    const tail = buffer.subarray(buffer.lastIndexOf(10) + 1);
+    entry.partial = tail.length && tail.length <= 1024 * 1024 ? Buffer.from(tail) : null;
     const chunk = buffer.toString("utf8");
     const lines = chunk.split(/\r?\n/);
     let found = null;

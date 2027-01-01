@@ -27,7 +27,11 @@ function sendViaEmitScript(dataDir, hookPayload) {
   const res = spawnSync(process.execPath, [EMIT_SCRIPT], {
     input: JSON.stringify(hookPayload),
     encoding: "utf8",
-    env: { ...process.env, AGY_PET_DATA: dataDir }
+    env: {
+      ...process.env, AGY_PET_DATA: dataDir, AGY_PET_PORT: "", AGY_PET_TOKEN: "",
+      ANTIGRAVITY_PROJECT_ID: "", ANTIGRAVITY_ROOT_CONVERSATION_ID: hookPayload.conversationId,
+      ANTIGRAVITY_APP_DATA_DIR: "agy-lab", ANTIGRAVITY_LS_ADDRESS: "", ANTIGRAVITY_CSRF_TOKEN: ""
+    }
   });
   const elapsed = Date.now() - t0;
   assert.equal(res.status, 0, `emit.mjs failed: ${res.stderr}`);
@@ -136,6 +140,8 @@ async function main() {
     assert.equal(stateRes.state.bubbles.length, 2, "Should have 2 stacked project bubbles");
     assert.equal(stateRes.state.bubbles[0].projectName, "web-portal", "Completed project should sort above running");
     assert.equal(stateRes.state.bubbles[0].status, "completed");
+    assert.equal(stateRes.state.bubbles[0].host, "agy-lab");
+    assert.equal(stateRes.state.bubbles[0].rootConversationId, "proj-b");
     assert.ok(stateRes.state.bubbles[0].latestResponse.includes("前端构建产物"));
     assert.equal(stateRes.state.bubbles[1].projectName, "auth-service");
     assert.ok(stateRes.state.bubbles[1].latestResponse.includes("正在重构登录鉴权"));

@@ -22,8 +22,9 @@
   let scaleToastTimer = null;
   let scaleSaveTimer = null;
   let currentIgnoringMouse = true;
-  let isDraggingWindow = false;
-  let isDraggingResize = false;
+  let hitFrame = 0;
+  let hitRevision = 0;
+  let gesture = null;
   let resizeMode = false;
 
   const spriteRenderer = createSpriteSheetRenderer(petCanvasEl);
@@ -53,8 +54,8 @@
     );
   }
 
-  window.addEventListener("mousemove", (e) => {
-    if (isDraggingWindow || isDraggingResize) {
+  function hitTest(e) {
+    if (gesture) {
       setMousePassThrough(false);
       return;
     }
@@ -72,7 +73,23 @@
       const dist = Math.hypot(dx, dy);
       live2dRenderer.setMouseTargetLean(dist < 140 ? Math.max(-1, Math.min(1, dx / 110)) * 0.0115 : 0);
     }
-  });
+  }
+  // Moving the transparent window itself can send leave without another mousemove.
+  // Recheck the stationary cursor after layout instead of locking into click-through.
+  function refreshHitTest() {
+    if (hitFrame) return;
+    hitFrame = requestAnimationFrame(async () => {
+      hitFrame = 0;
+      const revision = ++hitRevision;
+      const point = await window.agyPet.cursorInOverlay();
+      if (point && revision === hitRevision && !gesture) hitTest(point);
+    });
+  }
+  window.addEventListener("mousemove", e => { ++hitRevision; hitTest(e); });
+  window.addEventListener("mouseleave", refreshHitTest);
+  const layoutObserver = new ResizeObserver(refreshHitTest);
+  layoutObserver.observe(petShellEl);
+  layoutObserver.observe(bubbleStackEl);
 
   function resolveAssetForState(pet, requestedState) {
     if (!pet || !pet.states) return { stateKey: "idle", asset: null, exactMatch: false };
@@ -167,58 +184,57 @@
     applyScale((config?.scale || 1.0) + (e.deltaY < 0 ? 0.08 : -0.08));
   }, { passive: false });
 
-  let resizeStartX = 0;
-  let resizeStartScale = 1.0;
-  resizeHandleEl.addEventListener("mousedown", (e) => {
-    e.stopPropagation();
+  petShellEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || gesture) return;
+    const resize = resizeHandleEl.contains(e.target);
+    gesture = { id: e.pointerId, resize, x: e.screenX, y: e.screenY, scale: config?.scale || 1, moved: false };
+    if (e.isTrusted) {
+      try { petShellEl.setPointerCapture(e.pointerId); } catch { /* Pointer may already be up. */ }
+    }
+    setMousePassThrough(false);
+    if (!resize) window.agyPet.beginOverlayDrag();
     e.preventDefault();
-    isDraggingResize = true;
-    resizeStartX = e.screenX;
-    resizeStartScale = config?.scale || 1.0;
-    setMousePassThrough(false);
   });
 
-  let dragStartScreenX = 0;
-  let dragStartScreenY = 0;
-  let dragMoved = false;
-  petShellEl.addEventListener("mousedown", (e) => {
-    if (e.button !== 0 || e.target === resizeHandleEl || resizeHandleEl.contains(e.target)) return;
-    isDraggingWindow = true;
-    dragMoved = false;
-    dragStartScreenX = e.screenX;
-    dragStartScreenY = e.screenY;
-    setMousePassThrough(false);
-  });
+  function move(e) {
+    const g = gesture;
+    const dx = e.screenX - g.x;
+    const dy = e.screenY - g.y;
+    if (!g.moved && Math.max(Math.abs(dx), Math.abs(dy)) <= 2) return;
+    g.moved = true;
+    if (g.resize) applyScale(g.scale + dx / (activePet?.baseSize?.width || 128));
+    else window.agyPet.moveOverlayDrag(dx, dy);
+  }
 
-  window.addEventListener("mousemove", (e) => {
-    if (isDraggingResize) {
-      const dx = e.screenX - resizeStartX;
-      const baseW = activePet?.baseSize?.width || 128;
-      applyScale(resizeStartScale + dx / baseW);
-      return;
+  function finish(e, released = false) {
+    const g = gesture;
+    if (!g || (e && e.pointerId !== g.id)) return;
+    if (released) move(e);
+    gesture = null;
+    if (petShellEl.hasPointerCapture(g.id)) petShellEl.releasePointerCapture(g.id);
+    if (!g.resize) {
+      window.agyPet.endOverlayDrag();
+      if (!g.moved && released) window.agyPet.triggerPetInteraction("click");
     }
-    if (isDraggingWindow) {
-      const dx = e.screenX - dragStartScreenX;
-      const dy = e.screenY - dragStartScreenY;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
-        dragMoved = true;
-        dragStartScreenX = e.screenX;
-        dragStartScreenY = e.screenY;
-        window.agyPet.moveOverlayBy(dx, dy);
-      }
-    }
-  });
+    if (released) hitTest(e);
+    else setMousePassThrough(true);
+    refreshHitTest();
+  }
 
-  window.addEventListener("mouseup", () => {
-    if (isDraggingResize) {
-      isDraggingResize = false;
-      return;
-    }
-    if (isDraggingWindow) {
-      isDraggingWindow = false;
-      if (dragMoved) window.agyPet.endOverlayDrag();
-      else window.agyPet.triggerPetInteraction("click");
-    }
+  window.addEventListener("pointermove", e => {
+    if (gesture?.id !== e.pointerId) return;
+    if (!(e.buttons & 1)) finish(e);
+    else move(e);
+  });
+  window.addEventListener("pointerup", e => finish(e, true));
+  window.addEventListener("pointercancel", e => finish(e));
+  petShellEl.addEventListener("lostpointercapture", e => finish(e));
+  window.addEventListener("blur", () => finish());
+  window.agyPet.onVisibility(visible => {
+    ++hitRevision;
+    finish();
+    currentIgnoringMouse = true;
+    if (visible) refreshHitTest();
   });
 
   petShellEl.addEventListener("contextmenu", (e) => {

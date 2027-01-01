@@ -129,7 +129,7 @@ class PetManager {
       },
       bubbleAnchor: {
         offsetX: Number(manifest.bubbleAnchor?.offsetX) || 0,
-        offsetY: Number(manifest.bubbleAnchor?.offsetY) ?? -8
+        offsetY: Number.isFinite(manifest.bubbleAnchor?.offsetY) ? manifest.bubbleAnchor.offsetY : -8
       },
       spriteSheet: manifest.spriteSheet || null,
       live2dLite: manifest.live2dLite || null,

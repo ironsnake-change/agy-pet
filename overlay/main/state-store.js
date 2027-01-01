@@ -41,18 +41,43 @@ function classifyToolAction(toolName) {
   return "working";
 }
 
+function realProjectId(value) {
+  const id = typeof value === "string" ? value.trim() : "";
+  return id === "outside-of-project" ? "" : id;
+}
+
+function workspaceKey(paths) {
+  if (!Array.isArray(paths) || !paths.length) return "";
+  const roots = new Set();
+  for (const raw of paths) {
+    if (typeof raw !== "string") return "";
+    const windows = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(raw);
+    if (!windows && !path.posix.isAbsolute(raw)) return "";
+    const normalized = windows ? path.win32.normalize(raw).toLowerCase() : path.posix.normalize(raw);
+    roots.add(windows ? normalized.replace(/\\+$/, "") : normalized.replace(/\/+$/, "") || "/");
+  }
+  return `workspace:${JSON.stringify([...roots].sort())}`;
+}
+
+// Keep only routing information for a bounded number of delayed/sparse hooks.
+function remember(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > 512) map.delete(map.keys().next().value);
+}
+
 function deriveProjectName(event) {
   if (event.projectName && typeof event.projectName === "string") {
     return event.projectName.trim();
   }
-  if (Array.isArray(event.workspacePaths) && event.workspacePaths.length > 0) {
+  if (Array.isArray(event.workspacePaths) && typeof event.workspacePaths[0] === "string") {
     const p = event.workspacePaths[0].replace(/[\\/]+$/, "");
-    const base = path.basename(p);
+    const base = path.win32.basename(p);
     if (base) return base;
   }
-  if (event.cwd) {
+  if (typeof event.cwd === "string") {
     const p = event.cwd.replace(/[\\/]+$/, "");
-    const base = path.basename(p);
+    const base = path.win32.basename(p);
     // Avoid generic user home / system root names as project title
     if (base && base.toLowerCase() !== "users" && base.toLowerCase() !== "windows") {
       return base;
@@ -70,7 +95,11 @@ class StateStore extends EventEmitter {
     this.stateCooldownMs = Number(options.stateCooldownMs ?? 1500);
 
     /** @type {Map<string, object>} */
-    this.projects = new Map();
+    this.projects = new Map(); // Current owners only, indexed by IPC conversationId.
+    this._owners = new Map(); // project key -> current conversationId
+    this._retired = new Map();
+    this._dismissed = new Map();
+    this._revision = 0;
     this.transientPetState = null; // { state, until }
     this._lastStablePetState = "idle";
     this._lastPetStateChangeAt = 0;
@@ -112,29 +141,72 @@ class StateStore extends EventEmitter {
     this._emitChange();
   }
 
+  _remove(project, retainedIdentity = project) {
+    const { conversationId, projectKey, updatedAt, revision } = project;
+    this.projects.delete(conversationId);
+    this._owners.delete(projectKey);
+    this._rememberIdentity(retainedIdentity);
+    if (project.dismissed && projectKey === retainedIdentity.projectKey) {
+      remember(this._dismissed, projectKey, { updatedAt, revision });
+    }
+    if (this.transientPetState?.conversationId === conversationId) this.transientPetState = null;
+    this.emit("projectRemoved", conversationId);
+  }
+
+  _rememberIdentity({ conversationId, projectKey, projectId, workspacePath, updatedAt, rootConversationId }) {
+    remember(this._retired, conversationId, { projectKey, projectId, workspacePath, updatedAt, rootConversationId });
+  }
+
+  // Late metadata must compete using the original hook's timestamp and arrival order.
+  _claim(project) {
+    const { projectKey, conversationId, updatedAt, revision } = project;
+    const existing = this.projects.get(conversationId);
+    const owner = this.projects.get(this._owners.get(projectKey));
+    const previous = owner || this._dismissed.get(projectKey);
+    if (previous && (updatedAt < previous.updatedAt ||
+        (updatedAt === previous.updatedAt && revision < previous.revision))) {
+      // A provisional bubble can lose when its real project becomes known.
+      // Unlink its original key, never the winner's key.
+      if (existing) {
+        this._remove(existing, project);
+        this._emitChange();
+      } else {
+        this._rememberIdentity(project);
+      }
+      return false;
+    }
+
+    if (existing && existing.projectKey !== projectKey) this._owners.delete(existing.projectKey);
+    if (owner && owner.conversationId !== conversationId) this._remove(owner);
+    this._retired.delete(conversationId);
+    this._dismissed.delete(projectKey);
+    this._owners.set(projectKey, conversationId);
+    this.projects.set(conversationId, project);
+    return true;
+  }
+
   handleHookEnvelope(envelope) {
-    const now = envelope?.receivedAt || Date.now();
-    if (envelope?.lsAddress) {
-      this.lsCredentials.lsAddress = envelope.lsAddress;
-    }
-    if (envelope?.csrfToken) {
-      this.lsCredentials.csrfToken = envelope.csrfToken;
-    }
-
+    const now = Number.isFinite(envelope?.receivedAt) ? envelope.receivedAt : Date.now();
     const event = envelope?.event || envelope;
-    if (!event || typeof event !== "object") return null;
+    const conversationId = event?.conversationId;
+    if (typeof conversationId !== "string" || !conversationId.trim()) return null;
 
-    const conversationId = event.conversationId;
-    if (!conversationId) return null;
-
-    this.lastActivityAt = now;
     const hookName = event.hookEventName || "PreInvocation";
     const existing = this.projects.get(conversationId);
-
-    const project = existing || {
+    const known = existing || this._retired.get(conversationId);
+    if (known && now < known.updatedAt) return null;
+    const projectId = known?.projectId || realProjectId(envelope.projectId) || realProjectId(event.projectId);
+    const rootConversationId = event.rootConversationId || envelope.rootConversationId || known?.rootConversationId || conversationId;
+    const projectKey = projectId ? `id:${projectId}` :
+      workspaceKey(event.workspacePaths) || known?.projectKey || `conversation:${rootConversationId}`;
+    const newTurn = hookName === "SessionStart" || (hookName === "PreInvocation" && event.invocationNum === 0);
+    const firstPath = Array.isArray(event.workspacePaths) && typeof event.workspacePaths[0] === "string"
+      ? event.workspacePaths[0] : "";
+    const workspacePath = firstPath || known?.workspacePath || "";
+    const project = existing ? { ...existing } : {
       conversationId,
-      projectName: deriveProjectName(event),
-      workspacePath: (Array.isArray(event.workspacePaths) && event.workspacePaths[0]) || "",
+      host: envelope.host === "antigravity" ? "antigravity" : "agy-lab",
+      projectName: deriveProjectName({ ...event, workspacePaths: [workspacePath] }),
       transcriptPath: event.transcriptPath || "",
       modelName: event.modelName || "",
       status: "running",
@@ -143,20 +215,29 @@ class StateStore extends EventEmitter {
       toolStartedAt: 0,
       subagentCount: 0,
       latestResponse: "",
-      lastUserInput: event.lastUserInput || "",
-      updatedAt: now,
-      completedAt: null,
+      lastUserInput: "",
       dismissed: false
     };
 
-    // Update metadata
-    if (event.workspacePaths?.[0]) {
-      project.workspacePath = event.workspacePaths[0];
-      project.projectName = deriveProjectName(event);
+    Object.assign(project, { projectId, projectKey, workspacePath, rootConversationId, updatedAt: now, revision: ++this._revision });
+    if (!this._claim(project)) return null;
+    if (envelope.lsAddress) this.lsCredentials.lsAddress = envelope.lsAddress;
+    if (envelope.csrfToken) this.lsCredentials.csrfToken = envelope.csrfToken;
+    this.lastActivityAt = this._revision === 1 ? now : Math.max(this.lastActivityAt, now);
+
+    if (this.transientPetState?.conversationId === conversationId && this.transientPetState.state !== "wake") {
+      this.transientPetState = null;
     }
-    if (event.projectName) {
-      project.projectName = event.projectName;
+    if (newTurn) {
+      project.activeTool = "";
+      project.toolStartedAt = 0;
+      project.subagentCount = 0;
+      project.latestResponse = "";
+      project.lastUserInput = "";
     }
+    if (existing?.status === "error" && hookName !== "PostInvocation") project.latestResponse = "";
+    project.completedAt = null;
+    if (firstPath || event.projectName) project.projectName = deriveProjectName(event);
     if (event.transcriptPath) {
       project.transcriptPath = event.transcriptPath;
     }
@@ -166,15 +247,13 @@ class StateStore extends EventEmitter {
     if (event.latestResponse && typeof event.latestResponse === "string") {
       project.latestResponse = event.latestResponse;
     }
-    project.updatedAt = now;
 
     switch (hookName) {
       case "SessionStart":
         project.status = "running";
         project.petAction = "thinking";
         project.dismissed = false;
-        project.completedAt = null;
-        this.transientPetState = { state: "wake", until: now + 1200 };
+        this.transientPetState = { conversationId, state: "wake", until: now + 1200 };
         break;
 
       case "PreInvocation":
@@ -182,10 +261,7 @@ class StateStore extends EventEmitter {
         project.petAction = "thinking";
         project.activeTool = "";
         project.toolStartedAt = 0;
-        if (event.invocationNum === 0) {
-          project.dismissed = false;
-          project.completedAt = null;
-        }
+        if (newTurn) project.dismissed = false;
         break;
 
       case "PreToolUse": {
@@ -213,8 +289,8 @@ class StateStore extends EventEmitter {
         if (event.error) {
           project.status = "error";
           project.petAction = "error";
-          project.latestResponse = project.latestResponse || `Tool error: ${event.error}`;
-          this.transientPetState = { state: "error", until: now + 2500 };
+          project.latestResponse = `Tool error: ${event.error}`;
+          this.transientPetState = { conversationId, state: "error", until: now + 2500 };
         } else {
           project.status = "running";
           project.petAction = "thinking";
@@ -236,11 +312,10 @@ class StateStore extends EventEmitter {
         if (reason === "ERROR" || event.error) {
           project.status = "error";
           project.petAction = "error";
-          if (event.error) {
-            project.latestResponse = `Error: ${event.error}`;
-          }
+          project.latestResponse = event.error ? `Error: ${event.error}` : event.latestResponse || "";
+          project.lastUserInput = "";
           project.dismissed = false;
-          this.transientPetState = { state: "error", until: now + 2500 };
+          this.transientPetState = { conversationId, state: "error", until: now + 2500 };
         } else if (reason === "USER_CANCELED") {
           project.status = "completed";
           project.petAction = "idle";
@@ -253,7 +328,7 @@ class StateStore extends EventEmitter {
           if (this.resurfaceOnComplete) {
             project.dismissed = false;
           }
-          this.transientPetState = { state: "done", until: now + 2600 };
+          this.transientPetState = { conversationId, state: "done", until: now + 2600 };
         }
         break;
       }
@@ -262,45 +337,58 @@ class StateStore extends EventEmitter {
         break;
     }
 
-    this.projects.set(conversationId, project);
     this._emitChange(now);
     return project;
   }
 
-  updateLatestResponse(conversationId, text) {
+  updateLatestResponse(conversationId, text, revision) {
     const project = this.projects.get(conversationId);
-    if (!project || !text) return;
+    if (!project || !text || project.status === "error") return;
+    if (revision !== undefined && revision !== project.revision) return;
     if (project.latestResponse !== text) {
       project.latestResponse = text;
-      project.updatedAt = Date.now();
       this._emitChange();
     }
   }
 
-  updateProjectTitle(conversationId, title) {
-    const project = this.projects.get(conversationId);
-    if (!project || !title) return;
-    const cleanTitle = String(title).replace(/\s+/g, " ").trim();
-    if (!cleanTitle) return;
-    if (!project.workspacePath && project.projectName !== cleanTitle) {
-      project.projectName = cleanTitle;
-      this._emitChange();
-    }
+  updateProjectTitle(conversationId, title, revision) {
+    this.applyConversationSync(conversationId, { title }, revision);
   }
 
-  reconcileRunState(conversationId, runState) {
-    const project = this.projects.get(conversationId);
-    if (!project) return;
+  reconcileRunState(conversationId, runState, revision) {
+    this.applyConversationSync(conversationId, { runState }, revision);
+  }
+
+  applyConversationSync(conversationId, { projectId, rootConversationId, title, runState }, revision) {
+    let project = this.projects.get(conversationId);
+    if (!project || (revision !== undefined && revision !== project.revision)) return;
+    let changed = false;
+    const id = realProjectId(projectId);
+    const rootId = typeof rootConversationId === "string" && rootConversationId.trim() || project.rootConversationId;
+    const key = (id && !project.projectId) ? `id:${id}` :
+      project.projectKey.startsWith("conversation:") ? `conversation:${rootId}` : project.projectKey;
+    if (key !== project.projectKey || rootId !== project.rootConversationId) {
+      const identified = { ...project, rootConversationId: rootId, projectId: project.projectId || id, projectKey: key };
+      if (!this._claim(identified)) return;
+      project = identified;
+      changed = true;
+    }
+    const cleanTitle = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+    if (cleanTitle && (project.conversationTitle !== cleanTitle || (!project.workspacePath && project.projectName !== cleanTitle))) {
+      project.conversationTitle = cleanTitle;
+      if (!project.workspacePath) project.projectName = cleanTitle;
+      changed = true;
+    }
     if (runState === "RUN_STATE_IDLE" && (project.status === "running" || project.status === "waiting_approval")) {
       project.status = "completed";
       project.petAction = "done";
+      project.activeTool = "";
       project.toolStartedAt = 0;
       project.completedAt = Date.now();
-      if (this.resurfaceOnComplete) {
-        project.dismissed = false;
-      }
-      this._emitChange();
+      if (this.resurfaceOnComplete) project.dismissed = false;
+      changed = true;
     }
+    if (changed) this._emitChange();
   }
 
   dismissBubble(conversationId) {
@@ -309,15 +397,20 @@ class StateStore extends EventEmitter {
     project.dismissed = true;
     // Remove completed/error records once dismissed so memory stays tiny
     if (project.status === "completed" || project.status === "error") {
-      this.projects.delete(conversationId);
+      this._remove(project);
     }
     this._emitChange();
     return true;
   }
 
   clearAll() {
+    const removed = [...this.projects.keys()];
     this.projects.clear();
+    this._owners.clear();
+    this._retired.clear();
+    this._dismissed.clear();
     this.transientPetState = null;
+    for (const id of removed) this.emit("projectRemoved", id);
     this._emitChange();
   }
 
@@ -344,9 +437,8 @@ class StateStore extends EventEmitter {
       }
     }
 
-    // Check idle -> sleep transition
-    const snapshot = this.getSnapshot(now);
-    if (changed || snapshot.petState === "sleep") {
+    const next = this.resolvePetState(now);
+    if (changed || next !== this._lastBroadcastState) {
       this._emitChange(now);
     }
   }
@@ -357,6 +449,9 @@ class StateStore extends EventEmitter {
       if (p.dismissed) continue;
       list.push({
         conversationId: p.conversationId,
+        host: p.host,
+        rootConversationId: p.rootConversationId,
+        conversationTitle: p.conversationTitle || "",
         projectName: p.projectName,
         workspacePath: p.workspacePath,
         status: p.status,
@@ -443,7 +538,9 @@ class StateStore extends EventEmitter {
   }
 
   _emitChange(now = Date.now()) {
-    this.emit("change", this.getSnapshot(now));
+    const snapshot = this.getSnapshot(now);
+    this._lastBroadcastState = snapshot.petState;
+    this.emit("change", snapshot);
   }
 }
 

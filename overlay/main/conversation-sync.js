@@ -10,6 +10,7 @@ class ConversationSync {
   constructor(stateStore) {
     this.stateStore = stateStore;
     this._timer = null;
+    this._pending = new Map();
   }
 
   start(intervalMs = 15000) {
@@ -19,6 +20,7 @@ class ConversationSync {
   }
 
   stop() {
+    this._pending.clear();
     if (this._timer) {
       clearInterval(this._timer);
       this._timer = null;
@@ -27,21 +29,32 @@ class ConversationSync {
 
   async syncConversation(conversationId) {
     const { lsAddress, csrfToken } = this.stateStore.lsCredentials;
-    if (!lsAddress || !conversationId) return;
+    const project = this.stateStore.projects.get(conversationId);
+    if (!lsAddress || !project) return;
+    const { revision, updatedAt, dismissed } = project;
+    const request = Symbol();
+    this._pending.set(conversationId, request);
     try {
       const res = await this._callRpc(lsAddress, csrfToken, "GetConversation", {
         conversationId
       });
       const conv = res?.conversation || res;
-      if (conv?.state?.runState) {
-        this.stateStore.reconcileRunState(conversationId, conv.state.runState);
-      }
-      const title = conv?.annotations?.title || (conv?.state?.summary ? String(conv.state.summary).slice(0, 36) : "");
-      if (title) {
-        this.stateStore.updateProjectTitle(conversationId, title);
-      }
+      if (this._pending.get(conversationId) !== request || !conv || (conv.id && conv.id !== conversationId)) return;
+      // Creation metadata is immutable, even if the RPC still describes a previous turn.
+      const stale = Date.parse(conv.state?.updateTime) < updatedAt ||
+        this.stateStore.projects.get(conversationId)?.dismissed !== dismissed;
+      this.stateStore.applyConversationSync(conversationId, {
+        projectId: conv.metadata?.projectId,
+        rootConversationId: conv.metadata?.rootConversationId,
+        runState: stale ? undefined : conv.state?.runState,
+        // updateTime refers to run state, not the saved conversation title.
+        title: stale ? (!project.conversationTitle && conv.metadata?.rootConversationId ? conv.annotations?.title : "")
+          : conv.annotations?.title || String(conv.state?.summary || "").slice(0, 36)
+      }, revision);
     } catch {
       // Ignore transient RPC failures
+    } finally {
+      if (this._pending.get(conversationId) === request) this._pending.delete(conversationId);
     }
   }
 
@@ -51,7 +64,7 @@ class ConversationSync {
 
     const ids = [];
     for (const p of this.stateStore.projects.values()) {
-      if (p.status === "running" || p.status === "waiting_approval" || !p.workspacePath) {
+      if (p.status === "running" || p.status === "waiting_approval" || !p.workspacePath || !p.projectId) {
         ids.push(p.conversationId);
       }
     }

@@ -99,7 +99,11 @@ process.stdin.on("end", () => {
   }
 
   const { port, token } = resolveRuntimeTarget();
+  const hostDir = path.basename(process.env.ANTIGRAVITY_APP_DATA_DIR || "").toLowerCase();
+  const inLab = hostDir === "agy-lab" || /[\\/]agy lab[\\/]gemini[\\/]/i.test(__dirname);
   const envelope = {
+    host: inLab ? "agy-lab" : "antigravity",
+    rootConversationId: process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID || "",
     receivedAt: Date.now(),
     lsAddress: process.env.ANTIGRAVITY_LS_ADDRESS || "",
     csrfToken: process.env.ANTIGRAVITY_CSRF_TOKEN || "",

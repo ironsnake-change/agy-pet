@@ -10,7 +10,6 @@ function createForegroundMonitor({
   setFullscreenHidden
 }) {
   let timer = null;
-  let prevFgWasAntigravity = false;
 
   function start(intervalMs = 1500) {
     if (timer) return;
@@ -27,29 +26,17 @@ function createForegroundMonitor({
         return;
       }
 
-      const fg = await getForegroundState();
-      const procLow = fg.processName.toLowerCase();
-      const titleLow = fg.title.toLowerCase();
-      const isAgyForeground = procLow.includes("antigravity") || titleLow.includes("antigravity");
-
-      // Auto-dismiss completed bubbles when user manually switches to / views the project in Antigravity
-      if (autoDismiss && completedBubbles.length > 0 && isAgyForeground) {
-        const now = Date.now();
-        const justSwitchedIntoAgy = !prevFgWasAntigravity;
-        for (const b of completedBubbles) {
-          const elapsed = now - (b.completedAt || b.updatedAt || 0);
-          const projLow = String(b.projectName || "").toLowerCase();
-          const titleMatches = projLow && titleLow.includes(projLow);
-          if (
-            (justSwitchedIntoAgy && elapsed >= 1500) ||
-            (titleMatches && elapsed >= 4500) ||
-            (completedBubbles.length === 1 && elapsed >= 5000)
-          ) {
-            stateStore.dismissBubble(b.conversationId);
+      const fg = await getForegroundState(autoDismiss && completedBubbles.length > 0);
+      if (autoDismiss && fg.conversationId) {
+        const matched = completedBubbles.find(b => (b.rootConversationId || b.conversationId) === fg.conversationId &&
+          (b.host === "antigravity" ? /^Antigravity$/i : /^(Antigravity Lab|AGY Lab)$/i).test(fg.processName));
+        if (matched && Date.now() - (matched.completedAt || matched.updatedAt) >= 1500) {
+          const current = stateStore.projects.get(matched.conversationId);
+          if (current?.status === "completed" && current.updatedAt === matched.updatedAt) {
+            stateStore.dismissBubble(matched.conversationId);
           }
         }
       }
-      prevFgWasAntigravity = isAgyForeground;
 
       if (keepFs) {
         if (getFullscreenHidden()) setFullscreenHidden(false);

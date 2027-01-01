@@ -122,6 +122,7 @@
     }
 
     function start(pet, width, height) {
+      if (loadedPetId !== pet.id) stop();
       ensureImages(pet);
 
       const dpr = window.devicePixelRatio || 1;

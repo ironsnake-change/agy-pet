@@ -172,8 +172,8 @@
     e.preventDefault();
     dropzone.classList.remove("drag-over");
     const file = e.dataTransfer?.files?.[0];
-    if (file && file.path) {
-      handleImportResult(await window.agyPet.importDroppedPath(file.path));
+    if (file) {
+      handleImportResult(await window.agyPet.importDroppedFile(file));
     }
   });
 

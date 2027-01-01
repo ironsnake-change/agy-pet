@@ -2,8 +2,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { ipcMain, dialog, shell } = require("electron");
-const { focusAntigravityWindow } = require("./win32-bridge");
+const { ipcMain, dialog, shell, screen } = require("electron");
+const { navigateToConversation } = require("./win32-bridge");
+const { createDrag } = require("./overlay-position");
 
 function registerIpcHandlers({
   dataDir,
@@ -18,6 +19,7 @@ function registerIpcHandlers({
   applyOverlayWindowFlags,
   registerHotkey,
   rebuildTrayMenu,
+  isInteractive = () => true,
   clampAndSaveOverlayPosition,
   openSettingsWindow,
   popupContextMenu
@@ -177,43 +179,36 @@ function registerIpcHandlers({
     ok: stateStore.dismissBubble(conversationId)
   }));
 
-  ipcMain.handle("bubble:focus-project", async (_e, bubble) => {
-    const cfg = configStore.get();
-    const result = await focusAntigravityWindow({
-      projectName: bubble?.projectName || "",
-      workspacePath: bubble?.workspacePath || "",
-      conversationId: bubble?.conversationId || ""
-    });
-
-    if (!result.ok && bubble?.conversationId) {
-      try {
-        await shell.openExternal(`antigravity://conversation/${bubble.conversationId}`);
-      } catch {}
-    }
-
-    if (cfg.bubble?.autoDismissOnFocus && bubble?.status === "completed") {
+  ipcMain.handle("bubble:focus-project", async (_e, requested) => {
+    const current = () => stateStore.getVisibleBubbles().find(b => b.conversationId === requested?.conversationId);
+    const bubble = current();
+    if (!bubble) return { ok: false, reason: "stale-bubble" };
+    const target = { ...bubble, conversationId: bubble.rootConversationId || bubble.conversationId };
+    const result = await navigateToConversation(target, { openExternal: url => shell.openExternal(url) });
+    const latest = current();
+    if (result.direct && result.focused && configStore.get().bubble.autoDismissOnFocus &&
+        latest?.status === "completed" && latest.updatedAt === bubble.updatedAt) {
       stateStore.dismissBubble(bubble.conversationId);
     }
     return result;
   });
 
+  const drag = createDrag(getOverlayWindow, clampAndSaveOverlayPosition);
+  ipcMain.handle("overlay:cursor", () => {
+    const win = getOverlayWindow();
+    if (!win || win.isDestroyed() || !isInteractive()) return null;
+    const { x, y } = screen.getCursorScreenPoint();
+    const bounds = win.getContentBounds();
+    return { clientX: x - bounds.x, clientY: y - bounds.y };
+  });
   ipcMain.on("overlay:ignore-mouse", (_e, ignore) => {
     const win = getOverlayWindow();
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed() || !isInteractive()) return;
     win.setIgnoreMouseEvents(Boolean(ignore), ignore ? { forward: true } : undefined);
   });
-
-  ipcMain.on("overlay:move-by", (_e, { dx, dy }) => {
-    const win = getOverlayWindow();
-    if (!win || win.isDestroyed()) return;
-    const b = win.getBounds();
-    win.setPosition(Math.round(b.x + dx), Math.round(b.y + dy));
-  });
-
-  ipcMain.handle("overlay:end-drag", () => {
-    clampAndSaveOverlayPosition();
-    return configStore.get().position;
-  });
+  ipcMain.on("overlay:begin-drag", () => { if (isInteractive()) drag.begin(); });
+  ipcMain.on("overlay:move-drag", (_e, delta) => { if (isInteractive()) drag.move(delta); });
+  ipcMain.on("overlay:end-drag", drag.end);
 
   ipcMain.on("overlay:context-menu", () => popupContextMenu());
   ipcMain.on("window:open-settings", () => openSettingsWindow());

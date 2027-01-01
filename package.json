@@ -10,6 +10,7 @@
     "install-plugin": "powershell -ExecutionPolicy Bypass -File ./install-plugin.ps1",
     "start": "powershell -ExecutionPolicy Bypass -File ./start-pet.ps1",
     "test": "node --test ./tests/*.test.mjs",
+    "test:electron": "node ./overlay/node_modules/electron/cli.js ./tests/overlay-electron.cjs",
     "test:e2e": "node ./tests/e2e-simulate.mjs",
     "verify": "npm run test && npm run test:e2e"
   }

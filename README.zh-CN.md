@@ -17,8 +17,8 @@
   - 上栏显示当前项目或会话标题（与 `ConversationService` 实时同步），下栏展示从 `transcript.jsonl` 增量提取的模型最新回复，超长自动以省略号截断，不遮挡视野。
   - 无活跃或未检看项目时气泡完全隐藏。
   - 项目完成后气泡右侧弹出冷雾绿对勾提示；鼠标悬停时左上角浮现 `x` 关闭按钮，右侧浮现「直达」按钮一键将 Antigravity 切至最上层。
-  - 多项目并发时默认 3 层卡片折叠堆叠（附 `+N` 数量角标），鼠标悬停平滑展开为独立列表。
-  - 手动切回 Antigravity 查看目标项目后自动收起已完成气泡。
+  - 每个项目只显示最新进展，旧错误不会因关闭新气泡而重新出现。优先按项目 ID 合并，无 ID 时按完整工作区路径集合或根会话区分。不同项目仍独立堆叠。
+  - Windows「直达」只选择事件来源应用（AGY Lab 或 Antigravity），优先通过系统辅助功能定位会话。目标不在侧栏、窗口不唯一或系统拒绝切换时，可能只能唤起应用；无法确认目标会话时保留气泡并提示，不会跨应用启动。
 - **灵活缩放与桌面控制**：
   - 鼠标悬停宠物按 `Ctrl + 滚轮` 无级缩放（`40%`–`250%`），右键进入「调整宠物大小」拖拽角标，或在内置面板使用滑块与预设。
   - 支持全局显隐热键 `Alt+Shift+P`、隐私模式（隐藏回复正文）、可选完成轻提示音，以及独立的**「无边框 / 全屏保留宠物置顶」**与**「全屏应用时自动隐藏」**开关。
@@ -104,7 +104,7 @@ npm run setup
 | `bubble.maxWidthPx` | `280` | 气泡最大宽度（px） |
 | `bubble.maxLines` | `2` | 回复预览最大行数，超出自动省略号截断 |
 | `bubble.privacyMode` | `false` | 隐私模式：隐藏回复正文，仅显示项目名与状态 |
-| `bubble.autoDismissOnFocus` | `true` | 点击直达或手动切回 Antigravity 后自动收起已完成气泡 |
+| `bubble.autoDismissOnFocus` | `true` | 确认目标会话位于前台后，自动收起对应的完成气泡 |
 | `bubble.stripPrefixPatterns` | `[]` | 可选正则数组，用于过滤回复开头的固定前缀文本 |
 | `behavior.keepAboveFullscreen` | `false` | 在无边框全屏游戏、全屏视频或演示窗口上方保留宠物置顶 |
 | `behavior.hideOnFullscreen` | `true` | 检测到全屏应用时自动隐藏宠物与气泡 |
@@ -122,6 +122,7 @@ npm run install-plugin # 重新同步插件清单到 ~/.gemini/config/plugins/ag
 npm start              # 手动启动桌面悬浮窗（亦可双击 start-pet.bat）
 npm test               # 运行单元测试
 npm run test:e2e       # 运行端到端钩子、Token 鉴权与动态端口测试
+npm run test:electron  # 用隔离的 Electron 窗口测试拖动、失焦、精灵图与点击期间刷新
 ```
 
 ---
