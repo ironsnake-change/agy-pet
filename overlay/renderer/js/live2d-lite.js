@@ -21,20 +21,10 @@
       doublePending: false
     };
 
-    const motion = {
-      bodyPhase: 0,
-      breezePhase: 0,
-      charmPhase: 0,
-      ringAngle: 0,
-      bodyFreq: 1.45,
-      bodyAmp: 0.017,
-      baseTilt: 0,
-      breezeSpeed: 1.0,
-      breezeScale: 1.0,
-      liftY: 0,
-      scaleMod: 1.0,
-      alpha: 1.0
-    };
+    const swayRadiansPerSecond = 1.45;
+    const swayAmplitude = 0.017;
+    let liftY = 0;
+    let alpha = 1;
 
     function stop() {
       if (animId !== null) {
@@ -146,7 +136,10 @@
         animId = requestAnimationFrame(tick);
         const elapsedMs = now - lastDraw;
         if (elapsedMs < 32) return;
-        const dt = Math.min(0.06, Math.max(0.016, elapsedMs * 0.001));
+        // Sample the same monotonic clock even if a slow frame misses a draw.
+        const seconds = now * 0.001;
+        const bodyPhase = seconds * swayRadiansPerSecond;
+        const dt = elapsedMs * 0.001;
         lastDraw = now;
 
         const curState = getPetState() || "idle";
@@ -165,81 +158,18 @@
         const baseX = Math.round(padX * curDpr);
         const baseY = Math.round(padY * curDpr);
 
-        mouseCurrentLean += (mouseTargetLean - mouseCurrentLean) * 0.08;
-
-        let tgtBodyFreq = 1.45;
-        let tgtBodyAmp = 0.017;
-        let tgtBaseTilt = 0;
-        let tgtBreezeSpeed = 1.0;
-        let tgtBreezeScale = 1.0;
-        let tgtLiftY = 0;
-        let tgtScaleMod = 1.0;
-        let tgtAlpha = 1.0;
-        let shiftX = 0;
-
-        if (curState === "wake") {
-          tgtBodyFreq = 2.6;
-          tgtBodyAmp = 0.026;
-          tgtBreezeScale = 1.25;
-        } else if (curState === "thinking" || curState === "reading") {
-          tgtBodyFreq = 1.15;
-          tgtBodyAmp = 0.010;
-          tgtBaseTilt = 0.024;
-          tgtBreezeSpeed = 0.85;
-          tgtBreezeScale = 0.85;
-        } else if (curState === "working") {
-          tgtBodyFreq = 1.75;
-          tgtBodyAmp = 0.021;
-          tgtBreezeSpeed = 1.2;
-          tgtBreezeScale = 1.25;
-        } else if (curState === "waiting_approval") {
-          tgtBodyFreq = 2.3;
-          tgtBodyAmp = 0.024;
-          tgtScaleMod = 1.022;
-        } else if (curState === "done" || curState === "click") {
-          tgtBodyFreq = 1.8;
-          tgtBodyAmp = 0.022;
-          tgtLiftY = -2.4 * curDpr;
-          tgtBreezeScale = 1.2;
-        } else if (curState === "error" || curState === "drag") {
-          tgtBodyFreq = 2.2;
-          tgtBodyAmp = 0.015;
-          shiftX = Math.sin(now * 0.018) * 1.8 * curDpr;
-        } else if (curState === "sleep") {
-          tgtBodyFreq = 0.85;
-          tgtBodyAmp = 0.007;
-          tgtBaseTilt = 0.012;
-          tgtBreezeSpeed = 0.55;
-          tgtBreezeScale = 0.4;
-          tgtAlpha = 0.85;
-        }
-
-        const blend = 1 - Math.exp(-5.0 * dt);
-        motion.bodyFreq += (tgtBodyFreq - motion.bodyFreq) * blend;
-        motion.bodyAmp += (tgtBodyAmp - motion.bodyAmp) * blend;
-        motion.baseTilt += (tgtBaseTilt - motion.baseTilt) * blend;
-        motion.breezeSpeed += (tgtBreezeSpeed - motion.breezeSpeed) * blend;
-        motion.breezeScale += (tgtBreezeScale - motion.breezeScale) * blend;
-        motion.liftY += (tgtLiftY - motion.liftY) * blend;
-        motion.scaleMod += (tgtScaleMod - motion.scaleMod) * blend;
-        motion.alpha += (tgtAlpha - motion.alpha) * blend;
-
-        motion.bodyPhase += dt * motion.bodyFreq;
-        motion.breezePhase += dt * motion.breezeSpeed;
-        motion.charmPhase += dt * motion.breezeSpeed;
-        motion.ringAngle += dt * 0.35;
-
-        const tiltRad = motion.baseTilt + Math.sin(motion.bodyPhase) * motion.bodyAmp + mouseCurrentLean;
-        const liftY = motion.liftY;
-        const scaleMod = motion.scaleMod;
-        const alpha = motion.alpha;
-        const breezeScale = motion.breezeScale;
+        mouseCurrentLean += (mouseTargetLean - mouseCurrentLean) * (1 - Math.exp(-2.5 * dt));
+        const tiltRad = Math.sin(bodyPhase) * swayAmplitude + mouseCurrentLean;
+        const blend = 1 - Math.exp(-5 * dt);
+        const celebrating = curState === "done" || curState === "click";
+        liftY += ((celebrating ? -2.4 * curDpr : 0) - liftY) * blend;
+        alpha += ((curState === "sleep" ? 0.85 : 1) - alpha) * blend;
 
         ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
 
         // Grounded Contact Shadow directly beneath boots
         ctx.save();
-        const shadowCx = baseX + drawW * 0.5 + shiftX;
+        const shadowCx = baseX + drawW * 0.5;
         const shadowCy = baseY + drawH - 2 * curDpr;
         const shadowRx = drawW * 0.27;
         const shadowRy = 5.5 * curDpr;
@@ -259,7 +189,7 @@
         if (curState === "thinking" || curState === "reading") {
           ctx.save();
           ctx.translate(baseX + drawW * 0.5, baseY + drawH * 0.36 + liftY);
-          ctx.rotate(motion.ringAngle);
+          ctx.rotate(seconds * 0.35);
           ctx.strokeStyle = "rgba(140, 180, 216, 0.16)";
           ctx.lineWidth = 1 * curDpr;
           ctx.beginPath();
@@ -277,11 +207,10 @@
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
 
-        const pivotX = baseX + drawW * 0.5 + shiftX;
+        const pivotX = baseX + drawW * 0.5;
         const pivotY = baseY + drawH;
         ctx.translate(pivotX, pivotY + liftY);
         ctx.rotate(tiltRad);
-        ctx.scale(scaleMod, scaleMod);
         ctx.translate(-drawW * 0.5, -drawH);
 
         const layersCfg = pet.layers || {};
@@ -298,7 +227,7 @@
             const tipRatio = cfg.tipY ?? 0.96;
             const freq = cfg.freq ?? 2.0;
             const phase = cfg.phase ?? 0;
-            const amp = (cfg.amp ?? 4.2) * curDpr * breezeScale;
+            const amp = (cfg.amp ?? 4.2) * curDpr;
             const strips = 18;
 
             const srcStartY = Math.floor(strandImg.naturalHeight * rootRatio);
@@ -315,7 +244,7 @@
               const dy = dstStartY + u0 * dstSpanH;
               const dh = (u1 - u0) * dstSpanH + 0.8;
               const ease = u1 * u1;
-              const wave = Math.sin(motion.breezePhase * freq - u1 * 2.8 + phase) * amp * ease;
+              const wave = Math.sin(seconds * freq - u1 * 2.8 + phase) * amp * ease;
               ctx.drawImage(strandImg, 0, sy, strandImg.naturalWidth, sh, wave, dy, drawW, dh);
             }
           };
@@ -337,9 +266,9 @@
             const pyRatio = cfg.pivotY ?? 0.18;
             const freq = cfg.freq ?? 2.35;
             const phase = cfg.phase ?? 0.4;
-            const maxAngle = (cfg.maxAngle ?? 0.056) * breezeScale;
-            const bodyLag = -Math.sin(motion.bodyPhase - 0.45) * 0.022;
-            const angle = Math.sin(motion.charmPhase * freq + phase) * maxAngle + bodyLag;
+            const maxAngle = cfg.maxAngle ?? 0.056;
+            const bodyLag = -Math.sin(bodyPhase - 0.45) * 0.022;
+            const angle = Math.sin(seconds * freq + phase) * maxAngle + bodyLag;
 
             const cpx = drawW * pxRatio;
             const cpy = drawH * pyRatio;
@@ -362,17 +291,19 @@
         if (snowMotes.length > 0) {
           ctx.save();
           for (const m of snowMotes) {
-            m.y += m.vy * curDpr;
-            m.x += m.vx * curDpr + Math.sin(motion.breezePhase * 2.0 + m.size) * 0.15 * curDpr;
+            const age = Math.max(0, now - m.born) * 0.001;
+            const drift = Math.cos(m.born * 0.002 + m.size) - Math.cos(seconds * 2 + m.size);
+            const x = m.x + (m.vx * age + drift * 0.075) * 30 * curDpr;
+            const y = m.y + m.vy * age * 30 * curDpr;
             m.alpha = Math.max(0, 0.85 - (now - m.born) / 2600);
             if (m.alpha <= 0.01) continue;
             ctx.fillStyle = `rgba(220, 236, 250, ${m.alpha.toFixed(2)})`;
             const s = m.size * curDpr;
             ctx.beginPath();
-            ctx.moveTo(m.x, m.y - s);
-            ctx.lineTo(m.x + s * 0.45, m.y);
-            ctx.lineTo(m.x, m.y + s);
-            ctx.lineTo(m.x - s * 0.45, m.y);
+            ctx.moveTo(x, y - s);
+            ctx.lineTo(x + s * 0.45, y);
+            ctx.lineTo(x, y + s);
+            ctx.lineTo(x - s * 0.45, y);
             ctx.closePath();
             ctx.fill();
           }
